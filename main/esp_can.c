@@ -28,7 +28,7 @@
 #define CAN_OUTPUT_TASK_STACK_SIZE 4096 
 #define CAN_OUTPUT_TASK_PRIORITY 1
 
-#define TWAI_BITRATE 500000
+#define TWAI_BITRATE 100000 
 
 typedef struct {
     uint32_t id;

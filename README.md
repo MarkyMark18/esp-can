@@ -6,8 +6,8 @@ Initial goals are to sniff CAN frames from my car's (BMW E87) PT-CAN, to learn m
 
 ## Status
 
-- Currently tested in self-test loopback mode with 10000 test frames
-- Hasn't been wired into a car yet
+- Tested in self-test loopback mode with 10000 test frames
+- Tested successfully with K-CAN (Body CAN) at 100kbps by backprobing the radio connector
 - **IMPORTANT: Test frame setup currently transmits large numbers of frames over RX pin. Do not use on a live car.**
 
 ## What It Does & How It Works
@@ -89,5 +89,11 @@ CAN frame table output:
 
 ## Next Steps
 
-- Tap into the car's (BMW E87) PT-CAN at the FRM module via the transceiver in listen only mode.
-- Filtering and outputting relevant frames to the console
+- Log every frame to a file on my laptop in a standard format (candump), so I can open the logs in existing tools like SavvyCAN
+- Filter frames by ID, first in software and then using the TWAI hardware acceptance filter
+- Decode some known signals (odometer, door status, fuel level) and confirm them by testing in the car
+- Ignore rolling counter and checksum bytes when checking for changes, so the table only shows changes that mean something
+- Use the captured data to learn more about CAN and potential applications (e.g. more fine-grained fuel economy analysis, if the signals I need are available on K-CAN)
+  - One idea for where the project could go is an automatic journey cost calculator, which works out the fuel used on each journey and multiplies it by the price per litre
+- Add a GitHub Actions workflow to build the firmware on every push, and unit tests for the plain C parts
+- Tap into the car's PT-CAN in listen-only mode, once I've found a safe way to connect that doesn't damage the wiring
