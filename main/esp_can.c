@@ -25,10 +25,14 @@
     #define TWAI_TX_PIN 6
 #endif
 
-#define CAN_OUTPUT_TASK_STACK_SIZE 4096 
+// FLAG FOR TOGGLING OBSERVE/LOG MODES (DEFAULT IS OBSERVE)
+// Log mode outputs frames in candump format for logging on a connected device, and omits frame table/dropped frame ctr
+#define LOG_MODE
+
+#define CAN_OUTPUT_TASK_STACK_SIZE 4096
 #define CAN_OUTPUT_TASK_PRIORITY 1
 
-#define TWAI_BITRATE 100000 
+#define TWAI_BITRATE 100000
 
 typedef struct {
     uint32_t id;
@@ -36,7 +40,7 @@ typedef struct {
     uint8_t dlc;
     bool is_rtr;
     bool is_extended_id;
-    int32_t timestamp; // ms
+    int64_t timestamp; // us
 } can_frame_t;
 
 typedef struct {
@@ -56,12 +60,12 @@ static volatile uint32_t dropped_frame_ctr;
 static QueueHandle_t can_frame_queue;
 
 #define CAN_FRAME_TBL_STD_ID_CNT 2048
-#define CAN_FRAME_TBL_PRINT_INTERVAL 5000000 
+#define CAN_FRAME_TBL_PRINT_INTERVAL 5000000
 
 static can_frame_tbl_item_t can_frame_tbl[CAN_FRAME_TBL_STD_ID_CNT] = {0};
 static int64_t can_frame_tbl_last_print = 0;
 
-void print_can_frame(can_frame_t *frame) {
+void print_can_frame_pretty(const can_frame_t *frame) {
     char data_buf[28] = {0};
     size_t pos = 0;
 
@@ -74,10 +78,41 @@ void print_can_frame(can_frame_t *frame) {
     snprintf(
         output_buf, 
         sizeof(output_buf), 
-        "Timestamp: %" PRIi32 ", ID: %03" PRIX32 ", Data Len: %u, Data: %s\n",
+        "Timestamp: %" PRIi64 ", ID: %03" PRIX32 ", Data Len: %u, Data: %s\n",
         frame->timestamp,
         frame->id,
         frame->dlc,
+        data_buf
+    );
+
+    printf("%s", output_buf);
+}
+
+// Prints a frame in candump format 
+// (ts_s.ts_us) interface id#data
+void print_can_frame_candump(const can_frame_t *frame) {
+    uint32_t seconds = frame->timestamp / 1000000;
+    uint32_t microseconds = frame->timestamp % 1000000;
+    
+    const char *interface = "kcan";
+
+    char data_buf[17] = {0};
+    size_t pos = 0;
+
+    for (uint8_t i=0; i < frame->dlc; i++) {
+        int n = snprintf(data_buf + pos, sizeof(data_buf) - pos, "%02X", frame->data[i]);
+        pos += n;
+    }
+
+    char output_buf[64] = {0};
+    snprintf(
+        output_buf,
+        sizeof(output_buf),
+        "(%" PRIu32 ".%06" PRIu32 ") %s %03" PRIX32 "#%s\n",
+        seconds,
+        microseconds,
+        interface,
+        frame->id,
         data_buf
     );
 
@@ -112,7 +147,7 @@ void print_can_frame_table(void) {
                 pos += n;
             }
             
-            printf("| %-27" PRId32 " | %03" PRIX32 " |  %u  | %-24s  | %-24s  |\n|-------------------------------------------------------------------------------------------------|\n",
+            printf("| %-27" PRId64 " | %03" PRIX32 " |  %u  | %-24s  | %-24s  |\n|-------------------------------------------------------------------------------------------------|\n",
                 (time_of_print - can_frame_tbl[i].frame.timestamp),
                 can_frame_tbl[i].frame.id,
                 can_frame_tbl[i].frame.dlc,
@@ -135,38 +170,45 @@ void can_output_task(void *pvParameters) {
                 recd_frame.id >= CAN_FRAME_TBL_STD_ID_CNT
             ) {
                 continue;
-            } 
-
-            uint32_t frame_id = recd_frame.id;
-            if (
-                memcmp(&recd_frame.data, &can_frame_tbl[frame_id].frame.data, 8) != 0 ||
-                    recd_frame.dlc == 0
-            ) {
-                if (can_frame_tbl[frame_id].seen) {
-                    memcpy(
-                        can_frame_tbl[frame_id].prev.data, 
-                        can_frame_tbl[frame_id].frame.data, 
-                        can_frame_tbl[frame_id].frame.dlc
-                    );
-                    can_frame_tbl[frame_id].prev.dlc = can_frame_tbl[frame_id].frame.dlc;
-                }
-
-                can_frame_tbl[frame_id].frame = recd_frame;
-                can_frame_tbl[frame_id].seen = true;
-
-                #ifdef PRINT_INDV_FRAMES
-                    print_can_frame(&can_frame_tbl[frame_id].frame);
-                #endif
             }
+
+            #ifdef LOG_MODE
+                print_can_frame_candump(&recd_frame);
+            #else
+                uint32_t frame_id = recd_frame.id;
+                if (
+                    memcmp(&recd_frame.data, &can_frame_tbl[frame_id].frame.data, 8) != 0 ||
+                        recd_frame.dlc == 0
+                ) {
+                    if (can_frame_tbl[frame_id].seen) {
+                        memcpy(
+                            can_frame_tbl[frame_id].prev.data, 
+                            can_frame_tbl[frame_id].frame.data, 
+                            can_frame_tbl[frame_id].frame.dlc
+                        );
+                        can_frame_tbl[frame_id].prev.dlc = can_frame_tbl[frame_id].frame.dlc;
+                    }
+
+                    can_frame_tbl[frame_id].frame = recd_frame;
+                    can_frame_tbl[frame_id].seen = true;
+
+                    #ifdef PRINT_INDV_FRAMES
+                        print_can_frame_pretty(&can_frame_tbl[frame_id].frame);
+                    #endif
+                }
+            #endif
         }
 
-        int64_t current_time = esp_timer_get_time();
+        // CAN Frame Table Printing
+        #ifndef LOG_MODE
+            int64_t current_time = esp_timer_get_time();
 
-        if (current_time - can_frame_tbl_last_print > CAN_FRAME_TBL_PRINT_INTERVAL) {
-            print_can_frame_table();
-            printf("  Current Dropped Frames: %" PRIu32 "\n\n", dropped_frame_ctr);
-            can_frame_tbl_last_print = current_time;
-        }
+            if (current_time - can_frame_tbl_last_print > CAN_FRAME_TBL_PRINT_INTERVAL) {
+                print_can_frame_table();
+                printf("  Current Dropped Frames: %" PRIu32 "\n\n", dropped_frame_ctr);
+                can_frame_tbl_last_print = current_time;
+            }
+        #endif
     }
 }
 
@@ -185,7 +227,7 @@ static bool twai_rx_cb(twai_node_handle_t node_hdl, const twai_rx_done_event_dat
             .dlc = twai_rx_frame.header.dlc,
             .is_rtr = twai_rx_frame.header.rtr,
             .is_extended_id = twai_rx_frame.header.ide,
-            .timestamp = esp_timer_get_time() / 1000
+            .timestamp = esp_timer_get_time()
         };
 
         size_t data_len = twai_rx_frame.header.dlc < sizeof(can_rx_frame.data) ? twai_rx_frame.header.dlc : sizeof(can_rx_frame.data);
@@ -261,7 +303,7 @@ void app_main(void)
     ESP_ERROR_CHECK(twai_node_enable(twai_node_hdl));
 
     #ifdef BENCH_TEST_MODE
-        transmit_test_twai_frames(CAN_TEST_FRAME_DATA_BYTE_CHG, twai_node_hdl);
+        transmit_test_twai_frames(CAN_TEST_DROPPED_FRAMES, twai_node_hdl);
     #endif
 
 }
